@@ -1,0 +1,309 @@
+# docker-compose.yml - Multi-Container Orchestration
+# ===================================================
+#
+# WHAT IS DOCKER-COMPOSE?
+# =======================
+# Docker = Run single container
+# Docker-compose = Run multiple containers together
+#
+# Example: RAG SaaS app needs:
+# 1. FastAPI backend
+# 2. PostgreSQL database
+# 3. Redis cache (optional)
+# 4. Pinecone (external, not containerized)
+#
+# Without compose: Start each manually
+#   docker run postgres ...
+#   docker run redis ...
+#   docker run rag-app ...
+#   (Hard to manage!)
+#
+# With compose: One file, one command
+#   docker-compose up
+#   (Everything starts in correct order!)
+#
+#
+# YAML FORMAT:
+# ============
+# YAML = "YAML Ain't Markup Language"
+# Key-value format (like JSON but simpler)
+#
+# Structure:
+# version: '3.8'        ← Compose file version
+# services:             ← Containers to run
+#   service_name:       ← Name of service
+#     image: ...        ← Docker image to use
+#     ports: ...        ← Port mappings
+#     environment: ...  ← Environment variables
+#     depends_on: ...   ← Start order
+
+
+version: '3.8'  # Compose file version
+
+services:
+  # ===== SERVICE 1: PostgreSQL DATABASE =====
+  postgres:
+    image: postgres:16-alpine
+    # Why alpine? Very small (150MB vs 400MB for full)
+    
+    container_name: rag_saas_postgres
+    # Name for this container (optional but recommended)
+    
+    environment:
+      # Environment variables for PostgreSQL container
+      # Image documentation: https://hub.docker.com/_/postgres
+      POSTGRES_USER: rag_user
+      POSTGRES_PASSWORD: rag_password
+      POSTGRES_DB: rag_saas_dev
+      # These become available inside the container
+      # PostgreSQL reads them during startup
+    
+    ports:
+      # Port mapping: host:container
+      # host: Your laptop port (outside container)
+      # container: Port inside container (PostgreSQL listens here)
+      - "5432:5432"
+      # Access from laptop: localhost:5432
+      # Access from other containers: postgres:5432 (service name!)
+    
+    volumes:
+      # Persistent storage for data
+      # Format: host_path:container_path
+      # 
+      # Without volumes:
+      # - Stop container → All data lost
+      # 
+      # With volumes:
+      # - Stop container → Data persists
+      # - Restart container → Data still there!
+      #
+      # postgres_data: Named volume (created by Docker)
+      # /var/lib/postgresql/data: Where Postgres stores files
+      - postgres_data:/var/lib/postgresql/data
+    
+    healthcheck:
+      # Health check: Is Postgres running properly?
+      # Docker periodically runs CMD to verify
+      test: ["CMD-SHELL", "pg_isready -U rag_user"]
+      # cmd-shell: Run using /bin/sh
+      # pg_isready: PostgreSQL utility to check if ready
+      # -U rag_user: As user rag_user
+      
+      interval: 10s
+      # Check every 10 seconds
+      
+      timeout: 5s
+      # Wait max 5 seconds for response
+      
+      retries: 5
+      # Retry 5 times before marking unhealthy
+      # 10s × 5 = 50 seconds until "unhealthy"
+
+
+  # ===== SERVICE 2: REDIS CACHE (OPTIONAL) =====
+  redis:
+    image: redis:7-alpine
+    # Redis: In-memory cache
+    # Used for: Caching, rate limiting, sessions
+    
+    container_name: rag_saas_redis
+    
+    ports:
+      - "6379:6379"
+      # Access: localhost:6379 from laptop
+      # Access: redis:6379 from FastAPI container
+    
+    volumes:
+      # Persist Redis data (optional)
+      - redis_data:/data
+
+
+  # ===== SERVICE 3: FASTAPI BACKEND =====
+  backend:
+    build:
+      # Build image from Dockerfile
+      context: ./backend
+      # Where to find Dockerfile (relative to this file)
+      dockerfile: Dockerfile
+      # Which file to use (default: Dockerfile)
+    
+    container_name: rag_saas_backend
+    
+    # Modify command from Dockerfile
+    # Dockerfile says: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    # We override with --reload for development
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    
+    ports:
+      - "8000:8000"
+      # Access: http://localhost:8000
+    
+    environment:
+      # Override environment variables in container
+      - DATABASE_URL=postgresql://rag_user:rag_password@postgres:5432/rag_saas_dev
+      # postgre: Service name (Docker DNS resolves to Postgres container!)
+      # rag_user, rag_password: From postgres service above
+      # This is local dev, so not secrets.
+      #
+      # In production: Use secrets manager!
+      
+      - REDIS_URL=redis://redis:6379/0
+      # redis: Service name
+      
+      - DEBUG=True
+      # Development mode
+      
+      - ENVIRONMENT=development
+    
+    volumes:
+      # Mount code directory for hot reload
+      - ./backend:/app
+      # Host path: ./backend (FastAPI code)
+      # Container path: /app (where code runs)
+      # Changes on laptop → Instant reload in container!
+    
+    depends_on:
+      postgres:
+        # FastAPI depends on Postgres
+        # Compose: Start Postgres first
+        # Then check health
+        # Then start backend
+        condition: service_healthy
+      redis:
+        # Also depends on Redis
+        condition: service_started
+    
+    env_file:
+      # Load additional variables from .env
+      - ./backend/.env
+      # If .env file doesn't exist: that's OK (optional)
+      # If .env exists: Load variables from it
+    
+    # Alternative: Network settings (optional)
+    # networks:
+    #   - rag_network
+    # Connect to custom network for inter-container communication
+
+
+# ===== VOLUMES =====
+# Persistent storage definitions
+# These are referenced by services above
+
+volumes:
+  postgres_data:
+    # Named volume for PostgreSQL
+    # Created automatically on first run
+    # Persists between restarts
+    driver: local
+    # Local storage on host machine
+  
+  redis_data:
+    # Named volume for Redis
+    driver: local
+
+
+# ===== NETWORKS (OPTIONAL) =====
+# networks:
+#   rag_network:
+#     driver: bridge
+#     # Containers can reach each other by service name
+#     # postgres:5432, redis:6379, etc.
+
+
+# ===== HOW TO USE THIS FILE =====
+#
+# 1. Start everything:
+#    docker-compose up
+#    - Builds backend image
+#    - Starts postgres, redis, backend in order
+#    - Follows healthchecks
+#    - Shows logs from all containers (mixed)
+#
+# 2. Start in background:
+#    docker-compose up -d
+#    - Runs detached (returns to prompt)
+#    - Access logs: docker-compose logs backend
+#
+# 3. Rebuild image (after code changes):
+#    docker-compose up --build
+#
+# 4. Stop everything:
+#    docker-compose down
+#    - Stops all containers
+#    - Removes containers (not images)
+#    - Keeps volumes (data persists!)
+#
+# 5. Stop and remove volumes (CAREFUL!):
+#    docker-compose down -v
+#    - Removes volumes too
+#    - Loses database data!
+#
+# 6. View running services:
+#    docker-compose ps
+#
+# 7. View logs:
+#    docker-compose logs backend     ← Backend logs
+#    docker-compose logs postgres    ← Database logs
+#    docker-compose logs -f backend  ← Follow logs (live stream)
+#
+# 8. Execute command in container:
+#    docker-compose exec backend bash  ← Bash shell in backend
+#    docker-compose exec postgres psql -U rag_user  ← Psql in database
+#
+# 9. Restart service:
+#    docker-compose restart backend
+#
+# 10. Remove everything (clean slate):
+#     docker-compose down -v
+#     docker-compose up
+
+
+# ===== ENVIRONMENT VARIABLES FLOW =====
+#
+# 1. docker-compose.yml: environment:
+#    - DATABASE_URL=postgresql://...
+# 
+# 2. .env file (if exists): Additional variables
+#    - GEMINI_API_KEY=...
+#    - PINECONE_API_KEY=...
+#
+# 3. Container: Merge both
+#    - DATABASE_URL from compose
+#    - API keys from .env file
+#    - All available to FastAPI
+#
+# Priority order:
+# 1. Command line: docker-compose run -e VAR=value
+# 2. .env file
+# 3. docker-compose.yml environment:
+# (First found wins)
+
+
+# ===== COMMON ISSUES & SOLUTIONS =====
+#
+# Issue: Port 5432 already in use
+# Solution: docker-compose down (stop old containers)
+#          Or change port: ports: - "5433:5432"
+#
+# Issue: FastAPI can't connect to Postgres
+# Cause: Postgres not healthy yet
+# Solution: Check depends_on: condition: service_healthy
+#           postgres sends SIGTERM to health check
+#
+# Issue: Data lost after restart
+# Cause: No volumes configured
+# Solution: Add to service:
+#           volumes:
+#             - postgres_data:/var/lib/postgresql/data
+#
+# Issue: Changes to code not reflected
+# Cause: No volume mount for code
+# Solution: Add to service:
+#           volumes:
+#             - ./backend:/app
+#           command: uvicorn app.main:app --reload
+#
+# Issue: Environment variables not loaded
+# Cause: Typo in variable name
+# Solution: docker-compose logs backend (see errors)
+#           docker-compose exec backend env (see env vars)

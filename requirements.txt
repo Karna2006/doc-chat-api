@@ -1,0 +1,19 @@
+fastapi==0.111.0
+uvicorn[standard]==0.29.0
+python-multipart==0.0.9
+pydantic==2.7.4
+
+# PDF
+pymupdf==1.24.3
+
+# Embeddings
+sentence-transformers==3.0.0
+
+# Vector store
+pinecone==4.1.0
+
+# LLM
+google-generativeai==0.7.2
+
+# LangChain (text splitter only — no heavy deps)
+langchain-text-splitters==0.2.2
